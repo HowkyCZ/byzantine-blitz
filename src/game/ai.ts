@@ -2,7 +2,7 @@
  * AI decision making: Tactics noise, scan, lane threats, action scoring.
  */
 
-import type { Chariot, Race, Action, ScanResult, BarrierType } from './types'
+import type { Chariot, Race, Action, ScanResult, BarrierType, PowerupType } from './types'
 import {
   SAME_LANE_BLOCK_RANGE,
   LANE_CHANGE_CLEARANCE,
@@ -12,6 +12,7 @@ import {
   ADJACENT_VISION_BASE,
   TACTICS_VISION_MULT,
   AGGRESSION_FACTOR,
+  FASTER_OPPONENT_AGGRESSION_BOOST,
   INERTIA_BONUS,
   BARRIER_DENSITY,
   PENALTY_EFFECT_MULT,
@@ -19,8 +20,10 @@ import {
   TACTICS_POSITIONAL_THRESHOLD,
   ATTACK_THRESHOLD_BASE,
   ATTACK_STAT_MULT,
+  CRATE_RIDDEN_PENALTY_MULT,
 } from './constants'
 import { getEffectiveSpeed } from './penalties'
+import { getLeadingChariot } from './leader'
 
 function randomNormal(mean: number, sd: number): number {
   const u1 = Math.random()
@@ -50,7 +53,7 @@ function scan(race: Race, chariot: Chariot): ScanResult {
   const section = race.sections[chariot.section]
   if (!section) {
     return {
-      ownLane: { barriers: [], blocker: null },
+      ownLane: { barriers: [], powerups: [], blocker: null },
       leftLane: null,
       rightLane: null,
     }
@@ -63,7 +66,17 @@ function scan(race: Race, chariot: Chariot): ScanResult {
         b.position > chariot.position &&
         b.position <= chariot.position + ownVision
     )
-    .map((b) => ({ type: b.type, distance: b.position - chariot.position }))
+    .map((b) => ({ type: b.type, distance: b.position - chariot.position, ridden: b.ridden }))
+
+  const ownPowerups = (section.powerups ?? [])
+    .filter(
+      (p) =>
+        !p.collected &&
+        p.lane === chariot.lane &&
+        p.position > chariot.position &&
+        p.position <= chariot.position + ownVision
+    )
+    .map((p) => ({ type: p.type, distance: p.position - chariot.position }))
 
   const blocker = race.chariots.find(
     (c) =>
@@ -85,7 +98,16 @@ function scan(race: Race, chariot: Chariot): ScanResult {
                 b.position > chariot.position &&
                 b.position <= chariot.position + adjVision
             )
-            .map((b) => ({ type: b.type, distance: b.position - chariot.position }))
+            .map((b) => ({ type: b.type, distance: b.position - chariot.position, ridden: b.ridden }))
+          const powerups = (section.powerups ?? [])
+            .filter(
+              (p) =>
+                !p.collected &&
+                p.lane === lane &&
+                p.position > chariot.position &&
+                p.position <= chariot.position + adjVision
+            )
+            .map((p) => ({ type: p.type, distance: p.position - chariot.position }))
           const free = !race.chariots.some(
             (c) =>
               !c.destroyed &&
@@ -101,7 +123,7 @@ function scan(race: Race, chariot: Chariot): ScanResult {
                 c.lane === lane &&
                 Math.abs(c.position - chariot.position) <= ATTACK_RANGE
             ) ?? null
-          return { free, barriers, attackable }
+          return { free, barriers, powerups, attackable }
         })()
       : null
 
@@ -116,13 +138,22 @@ function scan(race: Race, chariot: Chariot): ScanResult {
                 b.position > chariot.position &&
                 b.position <= chariot.position + adjVision
             )
-            .map((b) => ({ type: b.type, distance: b.position - chariot.position }))
+            .map((b) => ({ type: b.type, distance: b.position - chariot.position, ridden: b.ridden }))
+          const powerups = (section.powerups ?? [])
+            .filter(
+              (p) =>
+                !p.collected &&
+                p.lane === lane &&
+                p.position > chariot.position &&
+                p.position <= chariot.position + adjVision
+            )
+            .map((p) => ({ type: p.type, distance: p.position - chariot.position }))
           const free = !race.chariots.some(
-            (c) =>
-              !c.destroyed &&
-              c.section === chariot.section &&
-              c.lane === lane &&
-              Math.abs(c.position - chariot.position) <= LANE_CHANGE_CLEARANCE
+              (c) =>
+                !c.destroyed &&
+                c.section === chariot.section &&
+                c.lane === lane &&
+                Math.abs(c.position - chariot.position) <= LANE_CHANGE_CLEARANCE
           )
           const attackable =
             race.chariots.find(
@@ -132,12 +163,12 @@ function scan(race: Race, chariot: Chariot): ScanResult {
                 c.lane === lane &&
                 Math.abs(c.position - chariot.position) <= ATTACK_RANGE
             ) ?? null
-          return { free, barriers, attackable }
+          return { free, barriers, powerups, attackable }
         })()
       : null
 
   return {
-    ownLane: { barriers: ownBarriers, blocker },
+    ownLane: { barriers: ownBarriers, powerups: ownPowerups, blocker },
     leftLane,
     rightLane,
   }
@@ -155,21 +186,24 @@ function getBarrierCost(
   perceivedStat: number,
   sectionSpeed: number,
   damageWeight: number,
-  avgAdjacentThreat: number
+  avgAdjacentThreat: number,
+  ridden?: boolean
 ): number {
   const failChance = (100 - perceivedStat) / 100
   switch (type) {
-    case 'crate':
-      return failChance * 0.5 * PENALTY_EFFECT_MULT * sectionSpeed
+    case 'crate': {
+      const baseCost = failChance * 0.6 * PENALTY_EFFECT_MULT * sectionSpeed
+      return ridden ? baseCost * CRATE_RIDDEN_PENALTY_MULT : baseCost
+    }
     case 'oil':
       return (
-        failChance * 0.15 * PENALTY_EFFECT_MULT * sectionSpeed +
+        failChance * 0.2 * PENALTY_EFFECT_MULT * sectionSpeed +
         failChance * 0.25 * avgAdjacentThreat
       )
     case 'spikes':
       return (
-        failChance * 0.1 * PENALTY_EFFECT_MULT * sectionSpeed +
-        failChance * 12.5 * damageWeight
+        failChance * 0.15 * PENALTY_EFFECT_MULT * sectionSpeed +
+        failChance * 17 * damageWeight
       )
   }
 }
@@ -180,8 +214,67 @@ function getThreatDiscount(distanceInMoves: number): number {
   return 0.1
 }
 
+const HEAL_VALUE_MULT = 80
+const BULL_VALUE_MULT = 0.8
+const SPEED_BASE_VALUE = 25
+const SPEED_LEADER_BONUS = 15
+const STRIKE_VALUE_BASE = 60
+const STRIKE_SECOND_PLACE_BONUS = 80
+
+function getPowerupValue(
+  type: PowerupType,
+  chariot: Chariot,
+  race: Race,
+  laneBarrierThreat: number
+): number {
+  const leader = getLeadingChariot(race)
+  const isLeader = leader?.id === chariot.id
+  const raceOrder = race.chariots
+    .filter((c) => !c.destroyed && c.section < race.sections.length)
+    .sort((a, b) => {
+      if (b.section !== a.section) return b.section - a.section
+      return b.position - a.position
+    })
+  const myRank = raceOrder.findIndex((c) => c.id === chariot.id) + 1
+  const isSecondPlace = myRank === 2
+
+  switch (type) {
+    case 'heal':
+      return (
+        (1 - chariot.currentDurability / chariot.maxDurability) * HEAL_VALUE_MULT
+      )
+    case 'bull':
+      return laneBarrierThreat * BULL_VALUE_MULT
+    case 'speed':
+      return (
+        SPEED_BASE_VALUE +
+        (isLeader ? 0 : SPEED_LEADER_BONUS)
+      )
+    case 'strike':
+      if (isLeader) return 0
+      return STRIKE_VALUE_BASE + (isSecondPlace ? STRIKE_SECOND_PLACE_BONUS : 0)
+  }
+}
+
+function getPowerupBenefit(
+  powerups: Array<{ type: PowerupType; distance: number }>,
+  chariot: Chariot,
+  race: Race,
+  laneThreat: number,
+  sectionSpeed: number
+): number {
+  let total = 0
+  for (const p of powerups) {
+    const distMoves = p.distance / sectionSpeed
+    const discount = getThreatDiscount(distMoves)
+    const value = getPowerupValue(p.type, chariot, race, laneThreat)
+    total += value * discount
+  }
+  return total
+}
+
 function computeLaneThreat(
-  barriers: Array<{ type: BarrierType; distance: number }>,
+  barriers: Array<{ type: BarrierType; distance: number; ridden?: boolean }>,
   perceivedStats: { weight: number; maneuver: number; reflexes: number },
   sectionSpeed: number,
   damageWeight: number,
@@ -203,7 +296,8 @@ function computeLaneThreat(
       stat,
       sectionSpeed,
       damageWeight,
-      avgAdjacentThreat
+      avgAdjacentThreat,
+      b.ridden
     )
     threat += cost * discount
   }
@@ -238,6 +332,14 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
     blockingCost
   )
 
+  const ownPowerupBenefit = getPowerupBenefit(
+    scanResult.ownLane.powerups,
+    chariot,
+    race,
+    ownThreat,
+    sectionSpeed
+  )
+
   const leftThreat = scanResult.leftLane
     ? computeLaneThreat(
         scanResult.leftLane.barriers,
@@ -248,6 +350,17 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
         0
       )
     : Infinity
+
+  const leftPowerupBenefit = scanResult.leftLane
+    ? getPowerupBenefit(
+        scanResult.leftLane.powerups,
+        chariot,
+        race,
+        leftThreat,
+        sectionSpeed
+      )
+    : 0
+
   const rightThreat = scanResult.rightLane
     ? computeLaneThreat(
         scanResult.rightLane.barriers,
@@ -258,6 +371,16 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
         0
       )
     : Infinity
+
+  const rightPowerupBenefit = scanResult.rightLane
+    ? getPowerupBenefit(
+        scanResult.rightLane.powerups,
+        chariot,
+        race,
+        rightThreat,
+        sectionSpeed
+      )
+    : 0
 
   const unseenDist = Math.max(
     0,
@@ -271,7 +394,7 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
   const sloppyPenaltyCost = 0.139 * PENALTY_EFFECT_MULT * sectionSpeed
   const botchPenaltyCost = 0.214 * PENALTY_EFFECT_MULT * sectionSpeed
 
-  const costNothing = ownThreat - INERTIA_BONUS
+  const costNothing = ownThreat - INERTIA_BONUS - ownPowerupBenefit
 
   const costs: { action: Action; cost: number }[] = [
     { action: 'nothing', cost: costNothing },
@@ -282,7 +405,8 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
       pClean * leftThreat +
       pSloppy * (sloppyPenaltyCost + leftThreat) +
       pBotch * (botchPenaltyCost + ownThreat) +
-      uncertaintyCost
+      uncertaintyCost -
+      leftPowerupBenefit
     if (chariot.stats.tactics >= TACTICS_POSITIONAL_THRESHOLD) {
       const targetLane = chariot.lane - 1
       costSwitch -= -Math.abs(targetLane - 3.5) * 0.5
@@ -295,7 +419,8 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
       pClean * rightThreat +
       pSloppy * (sloppyPenaltyCost + rightThreat) +
       pBotch * (botchPenaltyCost + ownThreat) +
-      uncertaintyCost
+      uncertaintyCost -
+      rightPowerupBenefit
     if (chariot.stats.tactics >= TACTICS_POSITIONAL_THRESHOLD) {
       const targetLane = chariot.lane + 1
       costSwitch -= -Math.abs(targetLane - 3.5) * 0.5
@@ -315,12 +440,15 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
     const pWin = Math.max(0.05, Math.min(0.95, (100 - threshold) / 100))
     const pLose = 1 - pWin
     const losePenaltyCost = 0.35 * PENALTY_EFFECT_MULT * sectionSpeed
-    const loseDamageCost = 8 * damageWeight
+    const loseDamageCost = 12 * damageWeight
     const oppPenaltyUnits =
       0.2 * PENALTY_EFFECT_MULT * leftTarget.sectionSpeed
-    const oppDamageUnits = 15
-    const strategicBenefit =
+    const oppDamageUnits = 20
+    let strategicBenefit =
       (oppPenaltyUnits + oppDamageUnits) * AGGRESSION_FACTOR
+    if (getEffectiveSpeed(leftTarget) > getEffectiveSpeed(chariot)) {
+      strategicBenefit *= FASTER_OPPONENT_AGGRESSION_BOOST
+    }
     const costAttack =
       pWin * (leftThreat - strategicBenefit) +
       pLose * (ownThreat + losePenaltyCost + loseDamageCost) +
@@ -340,12 +468,15 @@ export function chooseAction(race: Race, chariot: Chariot): Action {
     const pWin = Math.max(0.05, Math.min(0.95, (100 - threshold) / 100))
     const pLose = 1 - pWin
     const losePenaltyCost = 0.35 * PENALTY_EFFECT_MULT * sectionSpeed
-    const loseDamageCost = 8 * damageWeight
+    const loseDamageCost = 12 * damageWeight
     const oppPenaltyUnits =
       0.2 * PENALTY_EFFECT_MULT * rightTarget.sectionSpeed
-    const oppDamageUnits = 15
-    const strategicBenefit =
+    const oppDamageUnits = 20
+    let strategicBenefit =
       (oppPenaltyUnits + oppDamageUnits) * AGGRESSION_FACTOR
+    if (getEffectiveSpeed(rightTarget) > getEffectiveSpeed(chariot)) {
+      strategicBenefit *= FASTER_OPPONENT_AGGRESSION_BOOST
+    }
     const costAttack =
       pWin * (rightThreat - strategicBenefit) +
       pLose * (ownThreat + losePenaltyCost + loseDamageCost) +

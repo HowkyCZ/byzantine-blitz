@@ -2,9 +2,9 @@
  * Race state machine: init, tick, section transitions, race end.
  */
 
-import type { Chariot, Race } from './types'
+import type { Action, Chariot, PowerupType, Race } from './types'
 import { createChariots } from './chariot'
-import { generateSections } from './section'
+import { generateSections, generateTileSequence } from './section'
 import { decayPenalties, getEffectiveSpeed } from './penalties'
 import {
   crateCheck,
@@ -15,6 +15,7 @@ import {
   applyAttackResult,
 } from './checks'
 import { chooseAction } from './ai'
+import { getLeadingChariot } from './leader'
 import {
   SECTION_LENGTH,
   SECTION_COUNT,
@@ -27,6 +28,9 @@ import {
   INITIATIVE_RANDOM_RANGE,
   LANE_CHANGE_CLEARANCE,
   ATTACK_RANGE,
+  POWERUP_BULL_DURATION,
+  POWERUP_SPEED_DURATION,
+  POWERUP_STRIKE_STUN_DURATION,
 } from './constants'
 
 function rollSectionSpeed(chariot: Chariot): number {
@@ -58,6 +62,7 @@ function rollSectionSpeed(chariot: Chariot): number {
 export function createRace(): Race {
   const chariots = createChariots()
   const sections = generateSections(SECTION_COUNT)
+  const tileSequence = generateTileSequence(SECTION_COUNT)
 
   // Assign lanes 0-5 to each chariot
   chariots.forEach((c, i) => {
@@ -70,10 +75,98 @@ export function createRace(): Race {
   return {
     chariots,
     sections,
+    tileSequence,
     currentTick: 0,
     finished: false,
     winner: null,
     finishOrder: [],
+    pendingVisualEffects: [],
+    pendingChariotIcons: [],
+    pendingDurabilityBars: [],
+    leaderReachedEnd: false,
+  }
+}
+
+export { getLeadingChariot } from './leader'
+
+function decayActiveEffects(chariot: Chariot): void {
+  const effects = chariot.activeEffects
+  if (!effects) return
+  if (effects.bull) {
+    effects.bull.remainingTicks--
+    if (effects.bull.remainingTicks <= 0) delete effects.bull
+  }
+  if (effects.speed) {
+    effects.speed.remainingTicks--
+    if (effects.speed.remainingTicks <= 0) delete effects.speed
+  }
+  if (effects.strikeStunned) {
+    effects.strikeStunned.remainingTicks--
+    if (effects.strikeStunned.remainingTicks <= 0) delete effects.strikeStunned
+  }
+}
+
+function applyPowerup(
+  race: Race,
+  chariot: Chariot,
+  type: PowerupType
+): void {
+  switch (type) {
+    case 'heal': {
+      const before = chariot.currentDurability
+      chariot.currentDurability = chariot.maxDurability
+      race.pendingDurabilityBars.push({
+        chariotId: chariot.id,
+        maxDurability: chariot.maxDurability,
+        durabilityBefore: before,
+        durabilityAfter: chariot.currentDurability,
+      })
+      race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'heal' })
+      break
+    }
+    case 'bull': {
+      if (!chariot.activeEffects) chariot.activeEffects = {}
+      chariot.activeEffects.bull = { remainingTicks: POWERUP_BULL_DURATION }
+      race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'bull' })
+      break
+    }
+    case 'speed': {
+      if (!chariot.activeEffects) chariot.activeEffects = {}
+      chariot.activeEffects.speed = { remainingTicks: POWERUP_SPEED_DURATION }
+      race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'speed' })
+      break
+    }
+    case 'strike': {
+      const leader = getLeadingChariot(race)
+      if (leader && leader.id !== chariot.id) {
+        if (!leader.activeEffects) leader.activeEffects = {}
+        leader.activeEffects.strikeStunned = {
+          remainingTicks: POWERUP_STRIKE_STUN_DURATION,
+        }
+        race.pendingChariotIcons.push({ chariotId: leader.id, iconType: 'strike' })
+      }
+      break
+    }
+  }
+}
+
+function checkPowerupPickups(race: Race, previousPositions: Map<string, number>): void {
+  for (const chariot of race.chariots) {
+    if (chariot.destroyed) continue
+    const prevPos = previousPositions.get(chariot.id) ?? chariot.position
+    const section = race.sections[chariot.section]
+    if (!section?.powerups) continue
+
+    for (const powerup of section.powerups) {
+      if (powerup.collected) continue
+      if (powerup.lane !== chariot.lane) continue
+      const hit =
+        prevPos < powerup.position && chariot.position >= powerup.position
+      if (!hit) continue
+
+      applyPowerup(race, chariot, powerup.type)
+      powerup.collected = true
+    }
   }
 }
 
@@ -99,17 +192,59 @@ function checkBarrierCollisions(race: Race, previousPositions: Map<string, numbe
         prevPos < barrier.position && chariot.position >= barrier.position
       if (!hit) continue
 
-      switch (barrier.type) {
-        case 'crate':
-          crateCheck(chariot)
-          break
-        case 'oil':
-          oilSpillCheck(chariot, forceRandomLaneChange)
-          break
-        case 'spikes':
-          spikesCheck(chariot)
-          break
+      const bullActive =
+        chariot.activeEffects?.bull &&
+        chariot.activeEffects.bull.remainingTicks > 0
+      if (bullActive) {
+        barrier.ridden = true
+        continue
       }
+
+      switch (barrier.type) {
+        case 'crate': {
+          const result = crateCheck(chariot, race, barrier.ridden)
+          if (result.passed) {
+            race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'success' })
+          }
+          race.pendingVisualEffects.push({
+            type: 'barrier-shake',
+            chariotId: chariot.id,
+            intensity: result.passed ? 0.3 : 0.6 + result.severity * 0.4,
+          })
+          break
+        }
+        case 'oil': {
+          const prevLane = chariot.lane
+          const result = oilSpillCheck(chariot, forceRandomLaneChange, race)
+          const laneChanged = chariot.lane !== prevLane
+          if (result.passed) {
+            race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'success' })
+          }
+          // forcedlane and slow are pushed by oilSpillCheck when fail + forced lane change
+          race.pendingVisualEffects.push({
+            type: 'oil-swerve',
+            chariotId: chariot.id,
+            intensity: result.passed ? 0.2 : 0.5 + result.severity * 0.5,
+            direction: laneChanged
+              ? Math.sign(chariot.lane - prevLane)
+              : Math.random() < 0.5 ? -1 : 1,
+          })
+          break
+        }
+        case 'spikes': {
+          const result = spikesCheck(chariot, race)
+          if (result.passed) {
+            race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'success' })
+          }
+          race.pendingVisualEffects.push({
+            type: 'barrier-shake',
+            chariotId: chariot.id,
+            intensity: result.passed ? 0.3 : 0.6 + result.severity * 0.4,
+          })
+          break
+        }
+      }
+      barrier.ridden = true
     }
   }
 }
@@ -120,7 +255,11 @@ function getAliveChariotsInSection(race: Race, sectionIndex: number): Chariot[] 
   )
 }
 
-function tick(race: Race): void {
+/**
+ * Movement phase: move chariots, decay penalties, check barriers,
+ * handle section transitions, check race end.
+ */
+export function runTickMovement(race: Race): void {
   if (race.finished) return
 
   const previousPositions = new Map<string, number>()
@@ -154,10 +293,18 @@ function tick(race: Race): void {
     decayPenalties(chariot)
   }
 
-  // 3. Check barrier collisions
+  // 3. Check barrier collisions (before effect decay so bull is still active)
   checkBarrierCollisions(race, previousPositions)
 
-  // 4. Section transitions
+  // 4. Check powerup pickups
+  checkPowerupPickups(race, previousPositions)
+
+  // 5. Decay active effects (after barrier check so bull blocks barriers)
+  for (const chariot of race.chariots) {
+    decayActiveEffects(chariot)
+  }
+
+  // 6. Section transitions
   for (const chariot of race.chariots) {
     if (chariot.destroyed) continue
     while (
@@ -173,7 +320,7 @@ function tick(race: Race): void {
     }
   }
 
-  // 5. Check race end (chariot finished section 8, i.e. section index 7)
+  // 7. Check race end (chariot finished section 8, i.e. section index 7)
   const finishedChariots = race.chariots.filter(
     (c) => !c.destroyed && c.section >= SECTION_COUNT
   )
@@ -183,14 +330,37 @@ function tick(race: Race): void {
     }
   }
 
-  const allFinished =
-    race.chariots.every((c) => c.destroyed || c.section >= SECTION_COUNT)
-  if (allFinished) {
-    race.finished = true
-    race.winner = race.finishOrder[0] ?? null
+  if (finishedChariots.length > 0) {
+    if (!race.leaderReachedEnd) {
+      race.leaderReachedEnd = true
+      race.winner = race.finishOrder[0] ?? null
+    }
+    const allDone = race.chariots.every(
+      (c) => c.destroyed || c.section >= SECTION_COUNT
+    )
+    if (allDone && !race.finished) {
+      race.finished = true
+    }
   }
+}
 
-  // 6. Initiative order: scan and act (only for chariots still racing)
+export interface InitiativeAction {
+  chariot: Chariot
+  action: Action
+  attackData?: ExecuteActionResult['attackData']
+}
+
+/**
+ * Roll initiative and execute actions in order. Each chariot scans, evaluates,
+ * and acts; the next chariot sees the updated state (per design doc).
+ * @param deferAttacks When true (cinematic mode), attack resolution is deferred for visual playback.
+ */
+export function getInitiativeActions(
+  race: Race,
+  deferAttacks = false
+): InitiativeAction[] {
+  if (race.finished) return []
+
   const racingChariots = race.chariots.filter(
     (c) => !c.destroyed && c.section < SECTION_COUNT
   )
@@ -207,20 +377,39 @@ function tick(race: Race): void {
     (a, b) => (initiativeRolls.get(b.id) ?? 0) - (initiativeRolls.get(a.id) ?? 0)
   )
 
+  const result: InitiativeAction[] = []
   for (const chariot of racingChariots) {
     if (chariot.destroyed) continue
     const action = chooseAction(race, chariot)
-    executeAction(race, chariot, action)
+    const isAttack = action === 'attack_left' || action === 'attack_right'
+    const shouldDefer = isAttack && deferAttacks
+    const execResult = executeSingleAction(race, chariot, action, shouldDefer)
+    result.push({ chariot, action, attackData: execResult.attackData })
   }
-
-  race.currentTick++
+  return result
 }
 
-function executeAction(
+export interface ExecuteActionResult {
+  attackData?: {
+    attackerId: string
+    defenderId: string
+    attackerWins: boolean
+    attackerLane: number
+    defenderLane: number
+    margin: number
+  }
+}
+
+/**
+ * Execute a single action for a chariot.
+ * If deferAttackResolution is true, attack results are returned but not applied.
+ */
+export function executeSingleAction(
   race: Race,
   chariot: Chariot,
-  action: import('./types').Action
-): void {
+  action: Action,
+  deferAttackResolution = false
+): ExecuteActionResult {
   switch (action) {
     case 'nothing':
       break
@@ -235,9 +424,20 @@ function executeAction(
           Math.abs(c.position - chariot.position) <= LANE_CHANGE_CLEARANCE
       )
       if (blocked) break
-      const result = laneChangeCheck(chariot)
+      const result = laneChangeCheck(chariot, race)
       if (result.switched) {
         chariot.lane = targetLane
+        if (result.outcome === 'clean') {
+          race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'lane' })
+        }
+      } else {
+        // forcedlane + slow pushed by laneChangeCheck
+        race.pendingVisualEffects.push({
+          type: 'failed-lane-change',
+          chariotId: chariot.id,
+          intensity: 1,
+          direction: -1, // trying to go left (up on screen)
+        })
       }
       break
     }
@@ -252,9 +452,20 @@ function executeAction(
           Math.abs(c.position - chariot.position) <= LANE_CHANGE_CLEARANCE
       )
       if (blocked) break
-      const result = laneChangeCheck(chariot)
+      const result = laneChangeCheck(chariot, race)
       if (result.switched) {
         chariot.lane = targetLane
+        if (result.outcome === 'clean') {
+          race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'lane' })
+        }
+      } else {
+        // forcedlane + slow pushed by laneChangeCheck
+        race.pendingVisualEffects.push({
+          type: 'failed-lane-change',
+          chariotId: chariot.id,
+          intensity: 1,
+          direction: 1, // trying to go right (down on screen)
+        })
       }
       break
     }
@@ -270,8 +481,21 @@ function executeAction(
       )
       if (!target) break
       const result = attackCheck(chariot, target)
-      applyAttackResult(chariot, target, result)
-      break
+      const attackerLane = chariot.lane
+      const defenderLane = target.lane
+      if (!deferAttackResolution) {
+        applyAttackResult(chariot, target, result, race)
+      }
+      return {
+        attackData: {
+          attackerId: chariot.id,
+          defenderId: target.id,
+          attackerWins: result.attackerWins,
+          attackerLane,
+          defenderLane,
+          margin: result.margin,
+        },
+      }
     }
     case 'attack_right': {
       if (chariot.lane >= LANE_COUNT - 1) break
@@ -285,12 +509,52 @@ function executeAction(
       )
       if (!target) break
       const result = attackCheck(chariot, target)
-      applyAttackResult(chariot, target, result)
-      break
+      const attackerLane = chariot.lane
+      const defenderLane = target.lane
+      if (!deferAttackResolution) {
+        applyAttackResult(chariot, target, result, race)
+      }
+      return {
+        attackData: {
+          attackerId: chariot.id,
+          defenderId: target.id,
+          attackerWins: result.attackerWins,
+          attackerLane,
+          defenderLane,
+          margin: result.margin,
+        },
+      }
     }
   }
+  return {}
+}
+
+/**
+ * Apply a deferred attack result (swap lanes, penalties, damage).
+ */
+export function applyDeferredAttackResult(
+  race: Race,
+  attackData: {
+    attackerId: string
+    defenderId: string
+    attackerWins: boolean
+    attackerLane: number
+    defenderLane: number
+    margin: number
+  }
+): void {
+  const attacker = race.chariots.find((c) => c.id === attackData.attackerId)
+  const defender = race.chariots.find((c) => c.id === attackData.defenderId)
+  if (!attacker || !defender) return
+
+  applyAttackResult(attacker, defender, {
+    attackerWins: attackData.attackerWins,
+    margin: attackData.margin,
+  }, race)
 }
 
 export function runTick(race: Race): void {
-  tick(race)
+  runTickMovement(race)
+  getInitiativeActions(race) // executes in initiative order
+  race.currentTick++
 }

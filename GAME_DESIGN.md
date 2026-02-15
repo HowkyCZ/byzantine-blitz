@@ -21,8 +21,8 @@ ATTACK_RANGE             = 60       // ±30 — close enough to jostle
 BASE_DURABILITY          = 150
 WEIGHT_DURABILITY_FACTOR = 2
 
-PENALTY_DURATION         = 2        // ticks
-PENALTY_HALF_LIFE        = 1        // tick (penalty halves after 1 tick)
+PENALTY_DURATION         = 3        // ticks
+PENALTY_HALF_LIFE        = 1        // tick (penalty halves each tick)
 ```
 
 ---
@@ -67,7 +67,7 @@ Calculated **once** at the start of each section. This is the number of units th
 
 ```
 base_move   = 80 + (speed * 1.2) - (weight * 0.3)
-random_mod  = round(base_move * uniform(-0.10, 0.10))
+random_mod  = round(base_move * uniform(-0.15, 0.15))
 section_speed = max(30, base_move + random_mod)
 ```
 
@@ -120,7 +120,7 @@ The "blind zone" per tick is `max(0, section_speed - own_lane_vision)` units. Ba
 Determines the order in which chariots scan and act within a tick. Recalculated every tick.
 
 ```
-initiative = speed_stat + random_int(-10, 10)
+initiative = speed_stat + random_int(-15, 15)
 ```
 
 Higher initiative acts first. Ties broken randomly. Uses the raw `speed` stat (not section speed) for consistency.
@@ -143,7 +143,7 @@ overlap(a, b, range) = abs(a.position - b.position) <= range
 
 ### Natural Spread Within a Section
 
-At starting stats (speeds ~80–98 due to ±10% random), chariots spread out over the course of a section:
+At starting stats (speeds ~76–102 due to ±15% random), chariots spread out over the course of a section:
 
 - **Tick 1–3:** Dense cluster, most chariots overlap in all ranges. High interaction.
 - **Tick 4–6:** Starting to separate. Same-lane blocking for close pairs. Lane changes and attacks still possible for nearby chariots.
@@ -160,7 +160,7 @@ Each tick follows this sequence:
 ```
 1. MOVE        — All chariots move simultaneously (position += effective_speed)
 2. DECAY       — Tick down all active speed penalties (remove expired ones)
-3. INITIATIVE  — Sort chariots by initiative (speed_stat + random(-10, 10))
+3. INITIATIVE  — Sort chariots by initiative (speed_stat + random(-15, 15))
 4. For each chariot in initiative order:
    a. SCAN    — Check own lane + adjacent lanes within vision range
    b. EVALUATE — Use Tactics-influenced AI to assess options
@@ -182,8 +182,9 @@ If `position >= SECTION_LENGTH`, the chariot transitions to the next section (se
 ### Step 2: Penalty Decay
 
 Each active penalty has a `remaining_ticks` counter:
-- At `remaining_ticks == 2`: full penalty amount applies.
-- At `remaining_ticks == 1`: half the penalty amount applies.
+- At `remaining_ticks == 3`: full penalty amount applies.
+- At `remaining_ticks == 2`: half the penalty amount applies.
+- At `remaining_ticks == 1`: quarter the penalty amount applies.
 - At `remaining_ticks == 0`: penalty is removed.
 
 Decrement all `remaining_ticks` by 1 at the start of each tick.
@@ -191,7 +192,7 @@ Decrement all `remaining_ticks` by 1 at the start of each tick.
 ### Step 3: Initiative
 
 ```
-initiative = speed_stat + random_int(-10, 10)
+initiative = speed_stat + random_int(-15, 15)
 // Sort descending — highest initiative acts first
 // Break ties randomly
 ```
@@ -229,7 +230,7 @@ At stat 100: always passes.
 
 ## Barriers
 
-3 types of barriers placed at random positions within a section. Each barrier occupies a specific horizontal unit in a specific lane. A section contains **3–12 barrier instances** total, distributed randomly across lanes and positions (not placed at the very start of a section where chariots spawn/enter).
+3 types of barriers placed at random positions within a section. Each barrier occupies a specific horizontal unit in a specific lane. A section contains **4–14 barrier instances** total, distributed randomly across lanes and positions. Barriers are not placed in the first 15% of section 0 (clean start), or the first 50 units of other sections. Barriers in the same lane are at least 50 units apart to prevent overlap.
 
 A chariot encounters a barrier when its position passes through the barrier's unit.
 
@@ -239,8 +240,8 @@ Tests **Weight**. On fail: significant speed penalty.
 
 ```
 if FAIL:
-    speed_penalty = 50% * (0.5 + severity)      // 25%–75%
-    apply_penalty(speed_penalty, duration=2)
+    speed_penalty = 60% * (0.5 + severity)      // 30%–90%
+    apply_penalty(speed_penalty, duration=3)
 ```
 
 ### Oil Spill
@@ -249,8 +250,8 @@ Tests **Maneuver**. On fail: small speed penalty + chance of forced random lane 
 
 ```
 if FAIL:
-    speed_penalty = 15% * (0.5 + severity)       // 7.5%–22.5%
-    apply_penalty(speed_penalty, duration=2)
+    speed_penalty = 20% * (0.5 + severity)       // 10%–30%
+    apply_penalty(speed_penalty, duration=3)
 
     lane_change_chance = severity * 0.50          // 0%–50%
     if random() < lane_change_chance:
@@ -263,10 +264,10 @@ Tests **Reflexes**. On fail: small speed penalty + damage.
 
 ```
 if FAIL:
-    speed_penalty = 10% * (0.5 + severity)       // 5%–15%
-    apply_penalty(speed_penalty, duration=2)
+    speed_penalty = 15% * (0.5 + severity)       // 7.5%–22.5%
+    apply_penalty(speed_penalty, duration=3)
 
-    damage = 5 + (severity * 15)                  // 5–20 damage
+    damage = 8 + (severity * 18)                  // 8–26 damage
     apply_damage(damage)
 ```
 
@@ -290,12 +291,12 @@ else:
     if severity > 0.85:
         // BOTCHED — stay in current lane + speed penalty
         speed_penalty = 15% * (0.5 + severity)
-        apply_penalty(speed_penalty, duration=2)
+        apply_penalty(speed_penalty, duration=3)
     else:
         // SLOPPY — switch lanes + speed penalty
         switch_lane()
         speed_penalty = 15% * (0.5 + severity)
-        apply_penalty(speed_penalty, duration=2)
+        apply_penalty(speed_penalty, duration=3)
 ```
 
 ### Lane Change Outcome Distribution
@@ -346,8 +347,8 @@ The base threshold of 45 (rather than 50) provides the attacker's inherent sligh
 ```
 swap_lanes(attacker, defender)
 defender_speed_penalty = 20% * (0.5 + margin)       // 10%–30%
-defender_damage = 15 * (0.5 + margin)                // 7–22
-apply_penalty(defender, defender_speed_penalty, duration=2)
+defender_damage = 20 * (0.5 + margin)                // 10–30
+apply_penalty(defender, defender_speed_penalty, duration=3)
 apply_damage(defender, defender_damage)
 ```
 
@@ -355,8 +356,8 @@ apply_damage(defender, defender_damage)
 ```
 // No swap — attacker stays in their lane
 attacker_speed_penalty = 35% * (0.5 + margin)       // 17%–52%
-attacker_damage = 8 * (0.5 + margin)                 // 4–12
-apply_penalty(attacker, attacker_speed_penalty, duration=2)
+attacker_damage = 12 * (0.5 + margin)                 // 6–18
+apply_penalty(attacker, attacker_speed_penalty, duration=3)
 apply_damage(attacker, attacker_damage)
 ```
 
@@ -393,10 +394,9 @@ Multiple penalties **stack additively**, capped at 100% total reduction (full st
 total_penalty_factor = 0
 
 for each active_penalty in chariot.penalties:
-    if penalty.remaining_ticks == 2:
-        total_penalty_factor += penalty.amount
-    elif penalty.remaining_ticks == 1:
-        total_penalty_factor += penalty.amount * 0.5
+    if penalty.remaining_ticks >= 1:
+        factor = 0.5 ** (PENALTY_DURATION - penalty.remaining_ticks)
+        total_penalty_factor += penalty.amount * factor
 
 total_penalty_factor = min(total_penalty_factor, 1.0)
 effective_speed = section_speed * (1.0 - total_penalty_factor)
@@ -406,9 +406,9 @@ effective_speed = section_speed * (1.0 - total_penalty_factor)
 
 | Source | Base Penalty | Actual Range (with severity) |
 |--------|-------------|------------------------------|
-| Crate fail | 50% | 25%–75% |
-| Oil spill fail | 15% | 7.5%–22.5% |
-| Spikes fail | 10% | 5%–15% |
+| Crate fail | 60% | 30%–90% |
+| Oil spill fail | 20% | 10%–30% |
+| Spikes fail | 15% | 7.5%–22.5% |
 | Lane change fail | 15% | 7.5%–22.5% |
 | Attack win (defender) | 20% | 10%–30% |
 | Attack lose (attacker) | 35% | 17.5%–52.5% |
@@ -450,9 +450,10 @@ The **Tactics** stat controls how accurately the chariot perceives its own proba
 
 ```
 AGGRESSION_FACTOR    = 0.25    // value of slowing 1 opponent relative to own progress
+FASTER_OPPONENT_AGGRESSION_BOOST = 1.5  // when target is faster, multiply strategic benefit
 INERTIA_BONUS        = 3       // units — bias toward "do nothing" to prevent jitter
 BARRIER_DENSITY      = 0.0013  // ~1.3 barriers per lane per 1000 units (for uncertainty)
-PENALTY_EFFECT_MULT  = 1.5     // a penalty of X% costs X * 1.5 * section_speed over its lifetime
+PENALTY_EFFECT_MULT  = 1.75    // a penalty of X% costs X * 1.75 * section_speed over its lifetime (3 ticks)
 ```
 
 ---
@@ -539,12 +540,12 @@ barrier_cost(type, perceived_stat, section_speed):
 
     if type == CRATE:
         // Tests Weight — significant speed penalty
-        penalty_cost = fail_chance * 0.50 * PENALTY_EFFECT_MULT * section_speed
+        penalty_cost = fail_chance * 0.60 * PENALTY_EFFECT_MULT * section_speed
         return penalty_cost
 
     if type == OIL:
         // Tests Maneuver — small speed penalty + chance of forced lane change
-        penalty_cost = fail_chance * 0.15 * PENALTY_EFFECT_MULT * section_speed
+        penalty_cost = fail_chance * 0.20 * PENALTY_EFFECT_MULT * section_speed
         // Forced lane change: E[chance | fail] = E[severity] * 0.50 = 0.25
         // Forced lane change cost ≈ average lane threat of a random adjacent lane
         forced_lc_cost = fail_chance * 0.25 * average_adjacent_lane_threat
@@ -552,9 +553,9 @@ barrier_cost(type, perceived_stat, section_speed):
 
     if type == SPIKES:
         // Tests Reflexes — small speed penalty + damage
-        penalty_cost = fail_chance * 0.10 * PENALTY_EFFECT_MULT * section_speed
-        // E[damage | fail] = 5 + E[severity] * 15 = 5 + 7.5 = 12.5
-        damage_cost = fail_chance * 12.5 * DAMAGE_WEIGHT
+        penalty_cost = fail_chance * 0.15 * PENALTY_EFFECT_MULT * section_speed
+        // E[damage | fail] = 8 + E[severity] * 18 = 8 + 9 = 17
+        damage_cost = fail_chance * 17 * DAMAGE_WEIGHT
         return penalty_cost + damage_cost
 ```
 
@@ -672,18 +673,20 @@ P_lose = 1 - P_win
 
 // Cost if attacker LOSES
 // E[margin | lose] ≈ 0.5 (rough average)
-// penalty = 35% * (0.5 + 0.5) = 35%, damage = 8 * (0.5 + 0.5) = 8
+// penalty = 35% * (0.5 + 0.5) = 35%, damage = 12 * (0.5 + 0.5) = 12
 lose_penalty_cost = 0.35 * PENALTY_EFFECT_MULT * section_speed
-lose_damage_cost  = 8 * DAMAGE_WEIGHT
+lose_damage_cost  = 12 * DAMAGE_WEIGHT
 
 // Cost if attacker WINS
 // Attacker swaps into the target lane → now faces target lane threats
 // Defender gets penalty + damage (strategic benefit to attacker)
 // E[defender penalty units] = 20% * 1.5 * opponent_section_speed
-// E[defender damage] = 15 (average)
+// E[defender damage] = 20 (average)
 opponent_penalty_units = 0.20 * PENALTY_EFFECT_MULT * opponent_section_speed
-opponent_damage_units  = 15 * 1.0   // we value opponent damage at flat rate, not our DAMAGE_WEIGHT
+opponent_damage_units  = 20 * 1.0   // we value opponent damage at flat rate, not our DAMAGE_WEIGHT
 strategic_benefit = (opponent_penalty_units + opponent_damage_units) * AGGRESSION_FACTOR
+if get_effective_speed(target) > get_effective_speed(self):
+    strategic_benefit *= FASTER_OPPONENT_AGGRESSION_BOOST  // competitive attack
 
 cost_attack = P_win  * (target_lane_threat - strategic_benefit)
             + P_lose * (own_lane_threat + lose_penalty_cost + lose_damage_cost)
@@ -696,20 +699,22 @@ cost_attack = P_win  * (target_lane_threat - strategic_benefit)
 
 1. **The chariot needs the opponent's lane.** A crate ahead makes `own_lane_threat` ~60+ units while `target_lane_threat` is ~0. The lane swap alone justifies the attack risk, even before counting strategic benefit.
 
-2. **Overwhelming stat advantage.** At 85%+ win rate, the expected self-cost from losing is low enough that the strategic benefit tips the balance.
+2. **Competitive attack: the opponent is faster.** When the target has higher effective speed, `strategic_benefit` is multiplied by `FASTER_OPPONENT_AGGRESSION_BOOST` (1.5). Hurting a faster competitor improves your relative position, so the AI is more willing to attack even when it doesn't need the lane swap. Tactics affects perceived win chance (via noise on defender weight), so high-Tactics chariots make this call more accurately.
 
-3. **Both lanes blocked, must fight through.** If both adjacent lanes are occupied and the own lane has a barrier, the attack might be the only option better than eating the barrier.
+3. **Overwhelming stat advantage.** At 85%+ win rate, the expected self-cost from losing is low enough that the strategic benefit tips the balance.
+
+4. **Both lanes blocked, must fight through.** If both adjacent lanes are occupied and the own lane has a barrier, the attack might be the only option better than eating the barrier.
 
 **When attacks are NOT worth it (at AGGRESSION_FACTOR = 0.25):**
 
 At equal stats (attack 50 vs weight 50, section_speed 110):
-- E[self-cost if lose] = 0.45 × (57.75 + 8) ≈ 30 units
-- E[strategic benefit if win] = 0.55 × (33 + 15) × 0.25 ≈ 7 units
+- E[self-cost if lose] = 0.45 × (57.75 + 12) ≈ 31 units
+- E[strategic benefit if win] = 0.55 × (33 + 20) × 0.25 ≈ 7 units
 - Net: ~23 units **worse than doing nothing** (assuming equal lane threats)
 
 At moderate advantage (attack 70 vs weight 30, section_speed 110):
 - E[self-cost if lose] = 0.25 × 66 ≈ 17 units
-- E[strategic benefit if win] = 0.75 × 48 × 0.25 ≈ 9 units
+- E[strategic benefit if win] = 0.75 × 53 × 0.25 ≈ 10 units
 - Net: ~8 units worse — still not great purely for strategy, but if the lane swap helps too, it becomes positive
 
 This means **opportunistic attacks only make sense with significant stat advantages or genuine lane need**, which prevents mindless brawling and makes attack-focused builds feel like a deliberate strategy rather than the default behavior.
@@ -804,11 +809,12 @@ These parameters control AI behavior and should be tuned through simulation:
 | Parameter | Default | Effect |
 |-----------|---------|--------|
 | `AGGRESSION_FACTOR` | 0.25 | How much the AI values slowing opponents. Higher = more attacks. |
+| `FASTER_OPPONENT_AGGRESSION_BOOST` | 1.5 | When target is faster, multiply strategic benefit. Enables competitive attacks. |
 | `INERTIA_BONUS` | 3 | Bias toward "do nothing." Higher = fewer marginal lane changes. |
 | `DAMAGE_WEIGHT` base | 1.0 | Base conversion of damage to units. Higher = more damage-averse. |
 | `DAMAGE_WEIGHT` HP scaling | 3.0 | How much more damage matters at low HP. Higher = more cautious when hurt. |
 | `BARRIER_DENSITY` | 0.0013 | Assumed barrier density for uncertainty. Affects willingness to switch into unseen lanes. |
-| `PENALTY_EFFECT_MULT` | 1.5 | Lifetime cost of a 2-tick penalty. Fixed by the penalty decay math. |
+| `PENALTY_EFFECT_MULT` | 1.75 | Lifetime cost of a 3-tick penalty. Fixed by the penalty decay math. |
 | Threat discount (2 moves) | 0.3 | How much distant barriers matter. Lower = more reactive, higher = more proactive. |
 | Threat discount (3+ moves) | 0.1 | Very distant barriers. Mostly irrelevant. |
 | Positional value weight | 0.5 | How much center lanes are preferred. Subtle tiebreaker. |

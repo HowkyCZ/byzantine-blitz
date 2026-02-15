@@ -3,9 +3,14 @@
  * All checks use roll <= stat for pass, else severity-based outcomes.
  */
 
-import type { Chariot } from './types'
+import type { Chariot, Race } from './types'
 import { applyPenalty } from './penalties'
-import { LANE_CHANGE_BOTCH_SEVERITY, ATTACK_THRESHOLD_BASE, ATTACK_STAT_MULT } from './constants'
+import {
+  LANE_CHANGE_BOTCH_SEVERITY,
+  ATTACK_THRESHOLD_BASE,
+  ATTACK_STAT_MULT,
+  CRATE_RIDDEN_PENALTY_MULT,
+} from './constants'
 
 function roll(): number {
   return Math.floor(Math.random() * 100) + 1
@@ -31,12 +36,15 @@ export function abilityCheck(stat: number): CheckResult {
 
 /**
  * Crate barrier: tests Weight. Fail = 50% * (0.5 + severity) speed penalty.
+ * Ridden crates (already passed through) give reduced penalty.
  */
-export function crateCheck(chariot: Chariot): CheckResult {
+export function crateCheck(chariot: Chariot, race?: Race, barrierRidden?: boolean): CheckResult {
   const result = abilityCheck(chariot.stats.weight)
   if (!result.passed) {
-    const penalty = 0.5 * (0.5 + result.severity)
-    applyPenalty(chariot, penalty)
+    const basePenalty = 0.6 * (0.5 + result.severity)
+    const penalty =
+      barrierRidden ? basePenalty * CRATE_RIDDEN_PENALTY_MULT : basePenalty
+    applyPenalty(chariot, penalty, race)
   }
   return result
 }
@@ -46,14 +54,19 @@ export function crateCheck(chariot: Chariot): CheckResult {
  */
 export function oilSpillCheck(
   chariot: Chariot,
-  forceLaneChange: (chariot: Chariot) => void
+  forceLaneChange: (chariot: Chariot) => void,
+  race?: Race
 ): CheckResult {
   const result = abilityCheck(chariot.stats.maneuver)
   if (!result.passed) {
-    const penalty = 0.15 * (0.5 + result.severity)
-    applyPenalty(chariot, penalty)
     const laneChangeChance = result.severity * 0.5
-    if (Math.random() < laneChangeChance) {
+    const willForceLaneChange = Math.random() < laneChangeChance
+    if (willForceLaneChange && race) {
+      race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'forcedlane' })
+    }
+    const penalty = 0.2 * (0.5 + result.severity)
+    applyPenalty(chariot, penalty, race)
+    if (willForceLaneChange) {
       forceLaneChange(chariot)
     }
   }
@@ -63,13 +76,22 @@ export function oilSpillCheck(
 /**
  * Spikes: tests Reflexes. Fail = 10% penalty + 5..20 damage.
  */
-export function spikesCheck(chariot: Chariot): CheckResult {
+export function spikesCheck(chariot: Chariot, race?: Race): CheckResult {
   const result = abilityCheck(chariot.stats.reflexes)
   if (!result.passed) {
-    const penalty = 0.1 * (0.5 + result.severity)
-    applyPenalty(chariot, penalty)
-    const damage = 5 + result.severity * 15
+    const penalty = 0.15 * (0.5 + result.severity)
+    applyPenalty(chariot, penalty, race)
+    const damage = 8 + result.severity * 18
+    const durabilityBefore = chariot.currentDurability
     chariot.currentDurability = Math.max(0, chariot.currentDurability - damage)
+    if (race && durabilityBefore > chariot.currentDurability) {
+      race.pendingDurabilityBars.push({
+        chariotId: chariot.id,
+        maxDurability: chariot.maxDurability,
+        durabilityBefore,
+        durabilityAfter: chariot.currentDurability,
+      })
+    }
     if (chariot.currentDurability <= 0) {
       chariot.destroyed = true
     }
@@ -89,17 +111,23 @@ export interface LaneChangeResult {
  * Lane change: tests Maneuver.
  * Clean = pass. Sloppy = switch + penalty. Botched = stay + penalty (severity > 0.85).
  */
-export function laneChangeCheck(chariot: Chariot): LaneChangeResult {
+export function laneChangeCheck(chariot: Chariot, race?: Race): LaneChangeResult {
   const result = abilityCheck(chariot.stats.maneuver)
   if (result.passed) {
     return { outcome: 'clean', switched: true, penalty: 0 }
   }
   const penalty = 0.15 * (0.5 + result.severity)
   if (result.severity > LANE_CHANGE_BOTCH_SEVERITY) {
-    applyPenalty(chariot, penalty)
+    if (race) {
+      race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'forcedlane' })
+    }
+    applyPenalty(chariot, penalty, race)
     return { outcome: 'botched', switched: false, penalty }
   }
-  applyPenalty(chariot, penalty)
+  if (race) {
+    race.pendingChariotIcons.push({ chariotId: chariot.id, iconType: 'lane' })
+  }
+  applyPenalty(chariot, penalty, race)
   return { outcome: 'sloppy', switched: true, penalty }
 }
 
@@ -129,23 +157,50 @@ export function attackCheck(attacker: Chariot, defender: Chariot): AttackResult 
 export function applyAttackResult(
   attacker: Chariot,
   defender: Chariot,
-  result: AttackResult
+  result: AttackResult,
+  race?: Race
 ): void {
   if (result.attackerWins) {
     const tempLane = attacker.lane
     attacker.lane = defender.lane
     defender.lane = tempLane
 
+    if (race) {
+      race.pendingChariotIcons.push({ chariotId: attacker.id, iconType: 'attack' })
+      race.pendingChariotIcons.push({ chariotId: defender.id, iconType: 'forcedlane' })
+    }
     const defenderPenalty = 0.2 * (0.5 + result.margin)
-    applyPenalty(defender, defenderPenalty)
-    const defenderDamage = 15 * (0.5 + result.margin)
+    applyPenalty(defender, defenderPenalty, race)
+    const defenderDamage = 20 * (0.5 + result.margin)
+    const defenderDurabilityBefore = defender.currentDurability
     defender.currentDurability = Math.max(0, defender.currentDurability - defenderDamage)
+    if (race && defenderDurabilityBefore > defender.currentDurability) {
+      race.pendingDurabilityBars.push({
+        chariotId: defender.id,
+        maxDurability: defender.maxDurability,
+        durabilityBefore: defenderDurabilityBefore,
+        durabilityAfter: defender.currentDurability,
+      })
+    }
     if (defender.currentDurability <= 0) defender.destroyed = true
   } else {
     const attackerPenalty = 0.35 * (0.5 + result.margin)
-    applyPenalty(attacker, attackerPenalty)
-    const attackerDamage = 8 * (0.5 + result.margin)
+    applyPenalty(attacker, attackerPenalty, race)
+    const attackerDamage = 12 * (0.5 + result.margin)
+    const attackerDurabilityBefore = attacker.currentDurability
     attacker.currentDurability = Math.max(0, attacker.currentDurability - attackerDamage)
+    if (race && attackerDurabilityBefore > attacker.currentDurability) {
+      race.pendingDurabilityBars.push({
+        chariotId: attacker.id,
+        maxDurability: attacker.maxDurability,
+        durabilityBefore: attackerDurabilityBefore,
+        durabilityAfter: attacker.currentDurability,
+      })
+    }
     if (attacker.currentDurability <= 0) attacker.destroyed = true
+
+    if (race) {
+      race.pendingChariotIcons.push({ chariotId: defender.id, iconType: 'defend' })
+    }
   }
 }

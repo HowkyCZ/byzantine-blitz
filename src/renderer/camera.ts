@@ -25,8 +25,17 @@ function getLeadingChariot(race: Race): Chariot | null {
 /**
  * Compute camera state from race.
  * Camera follows the leading chariot's section.
+ * When focusChariotId is provided (e.g. during cinematic), follows that chariot instead.
  */
-export function computeCamera(race: Race): CameraState {
+export function computeCamera(race: Race, focusChariotId?: string): CameraState {
+  if (focusChariotId) {
+    const focus = race.chariots.find((c) => c.id === focusChariotId && !c.destroyed)
+    if (focus) {
+      return {
+        sectionIndex: Math.min(focus.section, race.sections.length - 1),
+      }
+    }
+  }
   const leader = getLeadingChariot(race)
   if (!leader) {
     return { sectionIndex: 0 }
