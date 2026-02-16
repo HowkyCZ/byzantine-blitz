@@ -1,9 +1,16 @@
 /**
  * Chariot creation and stat generation.
- * Base 10 for all stats, then 80 points randomly allocated.
+ * Base 10 for all stats, then 80 points randomly allocated (legacy).
+ * Pool chariots: 10 + 50 random allocation.
  */
 
-import type { Chariot, ChariotColor, ChariotStats } from './types'
+import type {
+  Chariot,
+  ChariotColor,
+  ChariotDefinition,
+  ChariotStats,
+  ChariotArchetype,
+} from './types'
 import { BASE_DURABILITY, WEIGHT_DURABILITY_FACTOR } from './constants'
 
 const STAT_NAMES: (keyof ChariotStats)[] = [
@@ -82,8 +89,135 @@ export function createChariot(color: ChariotColor): Chariot {
   }
 }
 
+const ARCHETYPES: ChariotArchetype[] = [
+  'double_down',
+  'jack_of_all',
+  'random',
+  'copycat',
+  'glass_cannon',
+  'tank',
+  'tactician',
+  'brawler',
+]
+
+const RIDER_NAMES = [
+  'Alexios', 'Anastasios', 'Andronikos', 'Arsenios', 'Athanasios', 'Basileios',
+  'Demetrios', 'Eudokimos', 'Eustathios', 'Georgios', 'Gregorios', 'Herakleios',
+  'Christophoros', 'Ioannes', 'Isaakios', 'Iustinianos', 'Konstantinos', 'Leon',
+  'Manuel', 'Michael', 'Nikephoros', 'Panteleimon', 'Phokas', 'Romanos',
+  'Stephanos', 'Stylianos', 'Theodoros', 'Theodosios', 'Tiberios', 'Zeno',
+  'Abramios', 'Akakios', 'Anthenios', 'Bardas', 'Belisarios', 'Christopher',
+  'Damianos', 'Dorotheos', 'Eirenaios', 'Germanos', 'Ignatios', 'Kallinikos',
+  'Kyros', 'Leontios', 'Methodios', 'Nikon', 'Philotheos', 'Prokopios', 'Symeon',
+]
+
+function pickRandom<T>(arr: T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)]
+}
+
+function shuffleArray<T>(arr: T[]): T[] {
+  const copy = [...arr]
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy
+}
+
 /**
- * Create 6 chariots, one per color, with random stat allocation.
+ * Create a chariot definition. Player: all stats 10, 50 unallocated. Others: 10 + 50 random.
+ */
+export function createChariotDefinition(
+  color: ChariotColor,
+  index: number,
+  isPlayer: boolean,
+  name: string
+): ChariotDefinition {
+  let stats: ChariotStats
+  if (isPlayer) {
+    stats = {
+      speed: 10,
+      maneuver: 10,
+      reflexes: 10,
+      weight: 10,
+      attack: 10,
+      tactics: 10,
+    }
+  } else {
+    const bonus = distributePoints(50)
+    stats = {
+      speed: 10 + (bonus.speed ?? 0),
+      maneuver: 10 + (bonus.maneuver ?? 0),
+      reflexes: 10 + (bonus.reflexes ?? 0),
+      weight: 10 + (bonus.weight ?? 0),
+      attack: 10 + (bonus.attack ?? 0),
+      tactics: 10 + (bonus.tactics ?? 0),
+    }
+    for (const key of STAT_NAMES) {
+      stats[key] = Math.max(0, Math.min(100, stats[key]))
+    }
+  }
+
+  const id = `chariot-${color}-${index}`
+  return {
+    id,
+    color,
+    name,
+    stats: { ...stats },
+    archetype: pickRandom(ARCHETYPES),
+    wins: 0,
+    races: 0,
+    isPlayer,
+    unallocatedPoints: isPlayer ? 50 : undefined,
+  }
+}
+
+/**
+ * Create the full chariot pool: 6 colors x 3 chariots. First blue is player.
+ * Names are randomly assigned, one instance per name across the full list.
+ */
+export function createChariotPool(): ChariotDefinition[] {
+  const colors: ChariotColor[] = ['blue', 'red', 'green', 'purple', 'grey', 'black']
+  const shuffledNames = shuffleArray(RIDER_NAMES).slice(0, 18)
+  const pool: ChariotDefinition[] = []
+  let nameIdx = 0
+  for (const color of colors) {
+    for (let i = 0; i < 3; i++) {
+      pool.push(
+        createChariotDefinition(
+          color,
+          i,
+          color === 'blue' && i === 0,
+          shuffledNames[nameIdx++] ?? 'Unknown'
+        )
+      )
+    }
+  }
+  return pool
+}
+
+/**
+ * Create a runtime Chariot from a ChariotDefinition (for race use).
+ */
+export function chariotFromDefinition(def: ChariotDefinition): Chariot {
+  const maxDurability = BASE_DURABILITY + def.stats.weight * WEIGHT_DURABILITY_FACTOR
+  return {
+    id: def.id,
+    color: def.color,
+    stats: { ...def.stats },
+    maxDurability,
+    currentDurability: maxDurability,
+    position: 0,
+    lane: 0,
+    section: 0,
+    sectionSpeed: 0,
+    penalties: [],
+    destroyed: false,
+  }
+}
+
+/**
+ * Create 6 chariots, one per color, with random stat allocation (legacy).
  */
 export function createChariots(): Chariot[] {
   const colors: ChariotColor[] = ['blue', 'red', 'green', 'purple', 'grey', 'black']

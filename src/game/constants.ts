@@ -81,3 +81,8 @@ export const POWERUP_SPEED_BOOST = 0.30
 export const POWERUP_BULL_DURATION = 5
 export const POWERUP_SPEED_DURATION = 5
 export const POWERUP_STRIKE_STUN_DURATION = 3
+
+// Solidus rewards for race placement
+export const SOLIDI_REWARD_1ST = 10
+export const SOLIDI_REWARD_2ND = 5
+export const SOLIDI_REWARD_3RD = 2

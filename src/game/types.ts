@@ -13,6 +13,39 @@ export interface ChariotStats {
   tactics: number
 }
 
+export type ChariotArchetype =
+  | 'double_down'
+  | 'jack_of_all'
+  | 'random'
+  | 'copycat'
+  | 'glass_cannon'
+  | 'tank'
+  | 'tactician'
+  | 'brawler'
+
+export interface ChariotDefinition {
+  id: string
+  color: ChariotColor
+  name: string
+  stats: ChariotStats
+  archetype: ChariotArchetype
+  wins: number
+  races: number
+  isPlayer: boolean
+  /** Unallocated points (player chariot only). Base stats are 10 each, this is extra. */
+  unallocatedPoints?: number
+}
+
+export interface GameSave {
+  solidi: number
+  chariots: ChariotDefinition[]
+  playerChariotId: string
+  /** Used by Copycat archetype when player buys a point. */
+  lastPlayerStatAllocated?: keyof ChariotStats
+  /** Save format version; mismatched versions are discarded. */
+  saveVersion?: number
+}
+
 export interface Penalty {
   amount: number // 0-1 (percentage)
   remainingTicks: number
@@ -109,6 +142,8 @@ export interface Race {
   pendingDurabilityBars: DurabilityBarEvent[]
   /** True when first chariot has crossed the finish line. Camera locks at end. */
   leaderReachedEnd?: boolean
+  /** Definition IDs for the 6 chariots in this race (for win tracking). */
+  chariotDefinitionIds?: string[]
 }
 
 export type ChariotIconType =

@@ -2,8 +2,8 @@
  * Race state machine: init, tick, section transitions, race end.
  */
 
-import type { Action, Chariot, PowerupType, Race } from './types'
-import { createChariots } from './chariot'
+import type { Action, Chariot, ChariotColor, ChariotDefinition, PowerupType, Race } from './types'
+import { createChariots, chariotFromDefinition } from './chariot'
 import { generateSections, generateTileSequence } from './section'
 import { decayPenalties, getEffectiveSpeed } from './penalties'
 import {
@@ -57,6 +57,59 @@ function rollSectionSpeed(chariot: Chariot): number {
   }
 
   return Math.max(SPEED_FLOOR, Math.round(speed))
+}
+
+const CHARIOT_COLORS: ChariotColor[] = ['blue', 'red', 'green', 'purple', 'grey', 'black']
+
+/**
+ * Pick one chariot per color for the race. Blue = player chariot; others = random of 3.
+ */
+export function pickRaceLineup(pool: ChariotDefinition[]): ChariotDefinition[] {
+  const lineup: ChariotDefinition[] = []
+  for (const color of CHARIOT_COLORS) {
+    const ofColor = pool.filter((c) => c.color === color)
+    if (color === 'blue') {
+      const player = ofColor.find((c) => c.isPlayer)
+      lineup.push(player ?? ofColor[0])
+    } else {
+      lineup.push(ofColor[Math.floor(Math.random() * ofColor.length)])
+    }
+  }
+  return lineup
+}
+
+export function createRaceFromPool(
+  pool: ChariotDefinition[],
+  lineup?: ChariotDefinition[]
+): Race {
+  const resolvedLineup = lineup ?? pickRaceLineup(pool)
+  const chariots = resolvedLineup.map((def) => chariotFromDefinition(def))
+
+  // Assign lanes 0-5 to each chariot
+  chariots.forEach((c, i) => {
+    c.lane = i
+    c.section = 0
+    c.position = 0
+    c.sectionSpeed = rollSectionSpeed(c)
+  })
+
+  const sections = generateSections(SECTION_COUNT)
+  const tileSequence = generateTileSequence(SECTION_COUNT)
+
+  return {
+    chariots,
+    sections,
+    tileSequence,
+    currentTick: 0,
+    finished: false,
+    winner: null,
+    finishOrder: [],
+    pendingVisualEffects: [],
+    pendingChariotIcons: [],
+    pendingDurabilityBars: [],
+    leaderReachedEnd: false,
+    chariotDefinitionIds: resolvedLineup.map((d) => d.id),
+  }
 }
 
 export function createRace(): Race {
